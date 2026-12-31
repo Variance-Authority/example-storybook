@@ -1,6 +1,6 @@
 name: variance
 
-# Two checks on every pull request:
+# Three checks on every pull request:
 #
 # - `variance` renders the Storybook and compares each story against the
 #   baselines this repository accepted. The baselines live in the Actions cache,
@@ -8,9 +8,8 @@ name: variance
 #   request's comment, which `variance-tick.yml` answers; a dispatch with
 #   `accept` ticked accepts what its branch renders; and every push to `main`
 #   accepts what `main` renders.
-# - `tests` runs the unit tests that stand on the change, and comments twice:
-#   which tests a change reaches before they run, and which changed lines they
-#   ran after.
+# - `tests` runs the unit tests that stand on the change.
+# - `post` comments what they ran: which changed functions, and by which tests.
 
 on:
   push:
@@ -54,96 +53,39 @@ jobs:
   tests:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       # The whole history, because a review compares the change with the
       # commit the base branch recorded.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
 
-      # The source index the selection and the reviews read. Under CI a reader
-      # refuses to build it on demand.
-      - run: npx --no-install variance index
-
-      # The recording of which test ran which line lives under node_modules,
-      # so it is restored after the install. A pull request restores the one
-      # its base branch saved; a push to `main` saves the one it makes.
-      - id: carry
-        run: npx --no-install variance carry restore --format github >> "$GITHUB_OUTPUT"
-      - if: steps.carry.outputs.suite-unit-key != ''
-        uses: actions/cache/restore@v4
+      # On a pull request, only the tests the change reaches run, and the log
+      # says how many of the suite that was. A push to `main` runs them all and
+      # keeps the record the next pull request reads.
+      - uses: Variance-Authority/action/review@v1
         with:
-          path: ${{ steps.carry.outputs.suite-unit-path }}
-          key: ${{ steps.carry.outputs.suite-unit-key }}
-          restore-keys: ${{ steps.carry.outputs.suite-unit-restore-keys }}
+          suite: unit
+          test: npm test
+          comment: 'false'
 
-      # Before the tests run, from the base's recording: which tests stand on
-      # the lines this change touched.
-      - name: what this change might do
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ steps.carry.outputs.base }}
-          OUT: ${{ runner.temp }}/might
-        run: |
-          set -euo pipefail
-          npx --no-install variance review --since "$BASE" --suite unit --format markdown --out "$OUT"
-          record=$(node -e "import('@variance-authority/sense/test-selection').then((m) => console.log(m.testCoverageFile(process.cwd(), { suite: 'unit' })))")
-          if [ -f "$record" ]; then cp "$record" "$RUNNER_TEMP/base-coverage.bin"; fi
-
-      # On a pull request, only the tests the change reaches run, and the run
-      # prints how many of the suite that was.
-      - name: unit tests
-        env:
-          VARIANCE_AUTHORITY_SINCE: ${{ github.event_name == 'pull_request' && steps.carry.outputs.base || '' }}
-        run: npm test
-
-      - name: what the tests ran
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ steps.carry.outputs.base }}
-          OUT: ${{ runner.temp }}/evidence
-        run: |
-          set -euo pipefail
-          against=()
-          if [ -f "$RUNNER_TEMP/base-coverage.bin" ]; then against=(--against "$RUNNER_TEMP/base-coverage.bin"); fi
-          npx --no-install variance review --since "$BASE" --suite unit --coverage "${against[@]}" --format markdown --out "$OUT"
-
-      # The comment poster the action uses, at the same commit. Checked out
-      # last, so the tests and the reviews above never see it as a change.
-      - if: github.event_name == 'pull_request'
-        uses: actions/checkout@v4
+  # Posts what `tests` handed on. It runs none of the pull request's code, so it
+  # is the only one of the two that may write to the pull request.
+  post:
+    needs: tests
+    if: ${{ !cancelled() && needs.tests.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: Variance-Authority/action/review@v1
         with:
-          repository: Variance-Authority/variance-authority
-          ref: 6f680bb9196af71967574c89c23ad9e48348ee7e
-          path: .variance-action
-          sparse-checkout: .github/actions/variance
-          persist-credentials: false
-
-      # Two comments, each updated in place. Both bodies open with the same
-      # review marker, so each is posted under a marker of its own.
-      - name: post the reviews
-        if: github.event_name == 'pull_request'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          post() {
-            { printf '%s\n' "$1"; cat "$2"; } > "$RUNNER_TEMP/body.md"
-            node .variance-action/.github/actions/variance/post-comment.mjs --body-file "$RUNNER_TEMP/body.md" --marker "$1"
-          }
-          post '<!-- example-storybook: unit might -->' "$RUNNER_TEMP/might/review.md"
-          post '<!-- example-storybook: unit evidence -->' "$RUNNER_TEMP/evidence/review.md"
-
-      - id: keep
-        if: github.event_name == 'push'
-        run: npx --no-install variance carry save --format github >> "$GITHUB_OUTPUT"
-      - if: steps.keep.outputs.suite-unit-key != ''
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ steps.keep.outputs.suite-unit-path }}
-          key: ${{ steps.keep.outputs.suite-unit-key }}
+          from: variance-review
