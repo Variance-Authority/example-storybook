@@ -11,11 +11,6 @@ name: variance
 # - `tests` runs the unit tests that stand on the change, and comments twice:
 #   which tests a change reaches before they run, and which changed lines they
 #   ran after.
-#
-# The variance-authority repository opens a pull request here every week that
-# changes `Panel`'s padding, watches both checks react, ticks the box, and
-# closes it. That is its end-to-end test of the cache review flow, and the
-# reason nothing below is tuned for this example alone.
 
 on:
   push:
